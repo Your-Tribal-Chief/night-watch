@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
@@ -14,7 +15,16 @@ from .validate import MONEY, validate_event
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("nightwatch")
 
-app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_app):
+    compiler.load_disk_cache()
+    task = asyncio.ensure_future(_sweep())
+    yield
+    task.cancel()
+
+
+app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
 NIGHTS = {}
 IDLE_TTL_S = 6 * 3600
 
@@ -80,9 +90,3 @@ async def _sweep():
         cutoff = time.monotonic() - IDLE_TTL_S
         for sid in [s for s, n in NIGHTS.items() if n.last_used < cutoff and not n.pending]:
             NIGHTS.pop(sid, None)
-
-
-@app.on_event("startup")
-async def _startup():
-    compiler.load_disk_cache()
-    asyncio.ensure_future(_sweep())
