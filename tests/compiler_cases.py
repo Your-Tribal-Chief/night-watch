@@ -192,3 +192,45 @@ CASES2 = [
      R({"all": [L("f.mins_since_out", "lt", 2), L("f.mins_since_fail", "lte", 5), L("event.type", "neq", "BILL_PAY")]},
        "HOLD", "ACCOUNT_TAKEOVER")),
 ]
+
+CASES3 = [
+    ("Decline it as a dormant reactivation and freeze the account. Do this when any one of these holds: the "
+     "account was opened 30 days ago or less, the customer was last active 400 days ago or more, or the transfer "
+     "rail is one of these: \"RTGS\", \"BEFTN\". Don't check any further rules.",
+     R({"any": [L("event.customer.account_age_days", "lte", 30), L("event.customer.last_active_days", "gte", 400),
+                L("event.rail", "in", ["RTGS", "BEFTN"])]}, "DECLINE", "DORMANT_REACTIVATION", freeze=True,
+       stop=True)),
+
+    ("If whether the payee is new is equal to the number 0, approve it with no fraud reason and keep checking "
+     "the rest.",
+     R(L("counterparty.is_new", "eq", 0), "APPROVE", "NONE")),
+
+    ("Hold it for the analysts as an account takeover and keep checking the rest if the new device from the "
+     "customer's latest device change is missing or null and the customer's segment is none of these: "
+     "\"STUDENT\", \"GENERAL\".",
+     R({"all": [L("f.new_device", "is_missing"), L("event.customer.segment", "not_in", ["STUDENT", "GENERAL"])]},
+       "HOLD", "ACCOUNT_TAKEOVER")),
+
+    ("If the memo contains any of these, ignoring case: \"\", decline it as a social engineering scam and keep "
+     "checking the rest.",
+     R(L("event.memo", "contains_any", [""]), "DECLINE", "SOCIAL_ENGINEERING_SCAM")),
+
+    ("Approve it with no fraud reason and keep checking the rest if the balance the customer could still spend "
+     "before this event is less than -1 or the hour on a Dhaka clock is 23.",
+     R({"any": [L("account.balance", "lt", -1), L("txn.hour", "eq", 23)]}, "APPROVE", "NONE")),
+
+    ("If it is not the case that any one of these is true: the merchant's category is \"GROCERY\", or the "
+     "merchant is \"M-17\", then hold it for the analysts as card testing and keep checking the rest.",
+     R({"not": {"any": [L("event.merchant.category", "eq", "GROCERY"), L("event.merchant.id", "eq", "M-17")]}},
+       "HOLD", "CARD_TESTING")),
+
+    ("Decline it as mule activity and keep checking the rest when the incoming remittance came from \"AE\" and "
+     "the customer's average monthly outgoing amount is 0.",
+     R({"all": [L("event.source_country", "eq", "AE"), L("event.customer.avg_monthly_out", "eq", 0)]},
+       "DECLINE", "MULE_ACTIVITY")),
+
+    ("If the payee's name is \"Rakib Traders\" and whether the event's place is the customer's home place is "
+     "the string \"false\", hold it for the analysts as mule activity, and keep checking the rest.",
+     R({"all": [L("event.counterparty.name", "eq", "Rakib Traders"), L("txn.geo_is_home", "eq", "false")]},
+       "HOLD", "MULE_ACTIVITY")),
+]

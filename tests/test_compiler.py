@@ -13,8 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app.compiler import compile as compiler  # noqa: E402
-from compiler_cases import CASES, CASES2  # noqa: E402
-ALL = CASES + CASES2
+from compiler_cases import CASES, CASES2, CASES3  # noqa: E402
+ALL = CASES + CASES2 + CASES3
 
 
 def canon(c):
@@ -110,6 +110,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     compiler._save_disk_cache = lambda: None  # don't write the cache during the eval
     args = sys.argv[1:]
-    which = CASES2 if "--hard" in args else ALL if "--all" in args else CASES
+    which = CASES3 if "--odd" in args else CASES2 if "--hard" in args else ALL if "--all" in args else CASES
     for m in [a for a in args if not a.startswith("--")] or ["qwen/qwen3.8-27b"]:
         asyncio.run(live(m, cases=which))

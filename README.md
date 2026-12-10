@@ -1,10 +1,3 @@
----
-title: Night Watch
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # Night Watch
 
 A real-time rule engine for BYTE CITY Mission 01 (RUET CSE Fest 2K27). The grader streams the events of simulated
@@ -12,6 +5,12 @@ banking nights to `POST /decide`. For each event the service puts it in order, u
 the live fraud rules from spoken English, evaluates them and returns one JSON decision.
 
 Deployed base URL: `https://<set after deploy>`
+
+## Deploy
+
+Railway builds the `Dockerfile` from GitHub `main`: one replica, health check `/health`. The container runs as
+uid 1000, listens on `$PORT` (7860 if unset), and keeps the rule cache in `RULE_CACHE_PATH`, or in memory when that
+path is not writable. Set `GROQ_API_KEY`; `GROQ_API_KEYS` and `LLM_MODELS` are optional.
 
 ## Endpoints
 
@@ -97,6 +96,9 @@ The spec does not settle these. Each lives in one function.
 | qwen/qwen3.8-27b | 26/26 | 1.73 s | 2.13 s |
 | openai/gpt-oss-120b | 24/26 | 2.09 s | 3.19 s |
 | openai/gpt-oss-20b | 16/26 | 1.54 s | 2.65 s |
+
+On 10 more texts that separate near-identical features (windows, keys, whether the current event counts),
+qwen scored 10/10 and gpt-oss-120b 7/10. On 8 texts with unusual phrasing, qwen scored 7/8.
 
 The service tries them in that order. The system prompt is about 3,000 tokens.
 
