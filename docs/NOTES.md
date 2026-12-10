@@ -69,8 +69,9 @@ Features (RL §1.6, §2)
 5. A HOLD from the default (no rule matched) goes through capacity too.
 6. balance_after on steps 2/3 = available balance, unchanged.
 7. Disabled rules are not compiled (they are skipped completely, RL §1.2).
-8. 422 only when an enabled rule gets no structurally valid compile from the LLM after retries. If the LLM's
-   output fails a soft text cross-check twice, we keep the second structurally valid output (422 is never expected).
+8. 422 only when an enabled rule gets no structurally valid compile before the budget runs out (Groq rate
+   limits, timeouts). If a rule still fails a text cross-check after the retry, we keep the structurally valid
+   output, because 422 is never the expected answer.
 9. Verdict whose ref_seq was given up, invalid or not yet processed: no effect, no payee mark.
 10. Credits from INTERNAL transfers are ledger effects, not history events of the receiver.
 
@@ -82,3 +83,8 @@ Features (RL §1.6, §2)
 - INSUFFICIENT_FUNDS; 30 concurrent money-outs on one account = sequential result; two nights interleaved.
 - Every 400 code; 422 path with a mocked compiler.
 - Compiler suite (~25 texts); evaluator strict types; feature windows edges and current-event flags.
+
+## Rule compiler notes
+- Groq free tier: 8000 tokens/min and 1000 requests/day per model. One ruleset compile costs about 3300 tokens.
+- Mitigations: one batched call per ruleset, exact-text cache (memory + disk), single flight across nights,
+  fall through to the next model on 429.
