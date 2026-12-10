@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
 from .compiler import compile as compiler
+from .compiler import llm
 from .night import Night, dumps
 from .validate import MONEY, validate_event
 
@@ -19,6 +20,7 @@ log = logging.getLogger("nightwatch")
 @asynccontextmanager
 async def lifespan(_app):
     compiler.load_disk_cache()
+    log.info("llm providers: %s", llm.describe())
     task = asyncio.ensure_future(_sweep())
     yield
     task.cancel()

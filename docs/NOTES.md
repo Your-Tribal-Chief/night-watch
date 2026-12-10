@@ -93,7 +93,9 @@ Features (RL §1.6, §2)
 - Groq free tier: 8000 tokens/min and 1000 requests/day per model. One ruleset compile costs about 3300 tokens.
 - Groq counts the requested max_tokens against the per-minute output limit; we ask for 400 + 300 per rule.
 - Mitigations: one batched call per ruleset, exact-text cache (memory + disk), single flight across nights,
-  at most 3 LLM calls in flight, per-candidate cooldowns from retry-after, providers Groq then Cerebras then
+  at most 3 LLM calls in flight, per-candidate cooldowns from retry-after, providers Groq then
   Gemini when their keys are set.
 - Load test, one Groq key: 8 nights with different rulesets at once: 8 ACK, 7 compiled in the background
-  within 43 s. 20 at once: 20 ACK, most fell back to defaults. More provider keys raise this.
+  within 43 s. 20 at once: 20 ACK, 14 fell back to defaults.
+- Load test, one Groq key plus one Gemini key (gemini-2.5-flash): 8 at once, 8/8 rulesets compiled; 20 at once,
+  20/20 compiled within the 45 s background budget. Calls split 22 Groq, 10 Gemini.

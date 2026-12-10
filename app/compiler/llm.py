@@ -1,6 +1,6 @@
 """Async client for OpenAI-compatible chat completion providers.
 
-Providers come from env, in order: Groq, Cerebras, Gemini. A provider without a
+Providers come from env, in order: Groq, then Gemini. A provider without a
 key is skipped. Each (provider, key, model) is a candidate. On 429 or 5xx the
 candidate goes on a cooldown and the next one is tried at once, so later
 requests skip a limited key without waiting. Keys are never logged.
@@ -21,8 +21,6 @@ PROVIDERS = [
     # name, base URL, key env vars, models env var, default models (measured, best first)
     ("groq", "https://api.groq.com/openai/v1", ("GROQ_API_KEYS", "GROQ_API_KEY"), "GROQ_MODELS",
      "qwen/qwen3.8-27b,openai/gpt-oss-120b"),
-    ("cerebras", "https://api.cerebras.ai/v1", ("CEREBRAS_API_KEYS", "CEREBRAS_API_KEY"), "CEREBRAS_MODELS",
-     "gpt-oss-120b"),
     ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEYS", "GEMINI_API_KEY"),
      "GEMINI_MODELS", "gemini-2.5-flash"),
 ]
@@ -59,6 +57,17 @@ def candidates():
             for i, k in enumerate(keys):
                 out.append((name, i, k, model, base))
     return out
+
+
+def describe():
+    """Provider names, key counts and models for the startup log. Never the keys."""
+    out = {}
+    for name, _ki, _key, model, _base in candidates():
+        d = out.setdefault(name, {"keys": set(), "models": []})
+        d["keys"].add(_ki)
+        if model not in d["models"]:
+            d["models"].append(model)
+    return {n: f"{len(d['keys'])} key(s), models {','.join(d['models'])}" for n, d in out.items()} or "none: no LLM API key set"
 
 
 def _cd_key(c):

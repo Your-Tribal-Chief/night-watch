@@ -4,13 +4,16 @@ A real-time rule engine for BYTE CITY Mission 01 (RUET CSE Fest 2K27). The grade
 banking nights to `POST /decide`. For each event the service puts it in order, updates the night's ledger, compiles
 the live fraud rules from spoken English, evaluates them and returns one JSON decision.
 
-Deployed base URL: `https://<set after deploy>`
+Deployed base URL: https://night-watch-productionio.up.railway.app
+
+Repository: https://github.com/Your-Tribal-Chief/night-watch
 
 ## Deploy
 
 Railway builds the `Dockerfile` from GitHub `main` as configured in `railway.json`: one replica, health check `/health`, no custom start command. The container runs as
 uid 1000, listens on `$PORT` (7860 if unset), and keeps the rule cache in `RULE_CACHE_PATH`, or in memory when that
-path is not writable. Set `GROQ_API_KEY`. `CEREBRAS_API_KEY` and `GEMINI_API_KEY` add fallback providers; see `.env.example`.
+path is not writable. Set `GROQ_API_KEY` and `GEMINI_API_KEY`; see `.env.example`. At startup the log lists each provider with its key
+count and models, never the keys.
 
 ## Endpoints
 
@@ -67,7 +70,7 @@ sum, max, last, minutes since) once. The prompt is generated from the same table
 call to save tokens. Deterministic checks then verify each rule: the grammar and enums, that every quoted string and
 every number in the text appears in the rule, that the outcome words match, and that every fact name is a real
 keyword. A rule that fails a check is sent back once with the problems listed. Results are cached by exact text in
-memory and on disk, and concurrent nights share one in-flight call per text. The client tries providers in order (Groq, then Cerebras, then Gemini, each only if its key is set) and every key and model within them. A candidate that answers 429 goes on a short cooldown and the next one is tried at once. The request asks only for the output tokens a batch needs, because Groq counts the requested maximum against its per-minute limit. If nothing usable comes back within the budget, the event gets 422 COMPILATION_FAILED. Only rule texts go to the LLM. Event data such as memos and names never leave the service.
+memory and on disk, and concurrent nights share one in-flight call per text. The client tries providers in order (Groq, then Gemini, each only if its key is set) and every key and model within them. A candidate that answers 429 goes on a short cooldown and the next one is tried at once. The request asks only for the output tokens a batch needs, because Groq counts the requested maximum against its per-minute limit. If nothing usable comes back within the budget, the event gets 422 COMPILATION_FAILED. Only rule texts go to the LLM. Event data such as memos and names never leave the service.
 
 ## Assumptions
 
@@ -94,11 +97,17 @@ The spec does not settle these. Each lives in one function.
 | qwen/qwen3.8-27b | 26/26 | 1.73 s | 2.13 s |
 | openai/gpt-oss-120b | 24/26 | 2.09 s | 3.19 s |
 | openai/gpt-oss-20b | 16/26 | 1.54 s | 2.65 s |
+| gemini-2.5-flash | 25/26 | 3.17 s | 3.42 s |
 
 On 10 more texts that separate near-identical features (windows, keys, whether the current event counts),
-qwen scored 10/10 and gpt-oss-120b 7/10. On 8 texts with unusual phrasing, qwen scored 7/8.
+qwen scored 10/10, gemini-2.5-flash 9/10 and gpt-oss-120b 7/10. On 8 texts with unusual phrasing, qwen scored 7/8.
+The newer Gemini flash models answered 503 (high demand) during testing, so we left them out.
 
-The service tries them in that order. The system prompt is about 3,000 tokens.
+The service tries qwen, then gpt-oss-120b on Groq, then gemini-2.5-flash. The system prompt is about 3,000 tokens.
+
+Load test on one Groq key and one Gemini key: 8 and then 20 nights started at once, each with a different uncached
+3-rule ruleset. Every SESSION_START answered 200 within 7 s, and all 28 rulesets finished compiling in the
+background within the 45 s budget. With Groq alone, 14 of 20 had fallen back to their default outcome.
 
 ## Tech stack
 
@@ -107,8 +116,8 @@ Python 3.12, FastAPI, uvicorn (one worker), httpx, asyncio. State lives in memor
 ## AI tools used
 
 - Development: Claude Code with Claude Opus 5.5.
-- Runtime rule compiler: Groq API, `qwen/qwen3.8-27b` first, with `openai/gpt-oss-120b` and `openai/gpt-oss-20b`
-  as fallbacks.
+- Runtime rule compiler: Groq API (`qwen/qwen3.8-27b`, then `openai/gpt-oss-120b`), with Google Gemini API
+  (`gemini-2.5-flash`) as the fallback.
 
 ## Credits
 
