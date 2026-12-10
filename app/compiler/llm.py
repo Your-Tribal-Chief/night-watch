@@ -1,24 +1,34 @@
-"""Async client for Groq's OpenAI-compatible chat completions endpoint.
+"""Async client for OpenAI-compatible chat completion providers.
+
+Providers come from env, in order: Groq, Cerebras, Gemini. A provider without a
+key is skipped. Each (provider, key, model) is a candidate. On 429 or 5xx the
+candidate goes on a cooldown and the next one is tried at once, so later
+requests skip a limited key without waiting. Keys are never logged.
 
 Only rule texts are ever sent. Event data never reaches this module.
-On 429 or 5xx the call moves to the next key, then the next model, inside the
-caller's deadline. Keys are never logged.
 """
 import asyncio
 import logging
 import os
+import re
 import time
 
 import httpx
 
 log = logging.getLogger("nightwatch")
 
-URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODELS = "qwen/qwen3.8-27b,openai/gpt-oss-120b,openai/gpt-oss-20b"
+PROVIDERS = [
+    # name, base URL, key env vars, models env var, default models (measured, best first)
+    ("groq", "https://api.groq.com/openai/v1", ("GROQ_API_KEYS", "GROQ_API_KEY"), "GROQ_MODELS",
+     "qwen/qwen3.8-27b,openai/gpt-oss-120b"),
+    ("cerebras", "https://api.cerebras.ai/v1", ("CEREBRAS_API_KEYS", "CEREBRAS_API_KEY"), "CEREBRAS_MODELS",
+     "gpt-oss-120b"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEYS", "GEMINI_API_KEY"),
+     "GEMINI_MODELS", "gemini-2.5-flash"),
+]
 
 _client = None
-_key_index = 0
-# Usage totals since start, for the logs.
+_cooldown = {}  # (provider, key index, model) -> monotonic time when usable again
 USAGE = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "errors": 0}
 
 
@@ -26,14 +36,33 @@ class LLMError(Exception):
     pass
 
 
-def keys():
-    raw = os.environ.get("GROQ_API_KEYS") or os.environ.get("GROQ_API_KEY") or ""
-    return [k.strip() for k in raw.split(",") if k.strip()]
+def _split(v):
+    return [x.strip() for x in (v or "").split(",") if x.strip()]
 
 
-def models():
-    raw = os.environ.get("LLM_MODELS") or DEFAULT_MODELS
-    return [m.strip() for m in raw.split(",") if m.strip()]
+def candidates():
+    """Ordered (provider, key index, key, model, base) tuples from env."""
+    out = []
+    for name, base, key_vars, models_var, default_models in PROVIDERS:
+        keys = []
+        for var in key_vars:
+            for k in _split(os.environ.get(var)):
+                if k not in keys:
+                    keys.append(k)
+        if not keys:
+            continue
+        models = _split(os.environ.get(models_var))
+        if not models and name == "groq":
+            models = _split(os.environ.get("LLM_MODELS"))  # older name
+        models = models or _split(default_models)
+        for model in models:
+            for i, k in enumerate(keys):
+                out.append((name, i, k, model, base))
+    return out
+
+
+def _cd_key(c):
+    return (c[0], c[1], c[3])
 
 
 def _http():
@@ -43,85 +72,85 @@ def _http():
     return _client
 
 
-def _extra(model):
-    """Model-specific request fields: keep reasoning short so compiles stay fast."""
-    if model.startswith("openai/gpt-oss"):
+def _extra(provider, model):
+    """Keep reasoning short so compiles stay fast."""
+    if "gpt-oss" in model:
         return {"reasoning_effort": os.environ.get("LLM_REASONING_EFFORT", "low")}
-    if model.startswith("qwen/"):
+    if provider == "groq" and model.startswith("qwen/"):
         return {"reasoning_effort": "none"}
+    if provider == "gemini":
+        return {"reasoning_effort": "low"}
     return {}
 
 
-async def _call(model, key, system, messages, timeout_s):
-    body = {
-        "model": model,
-        "messages": [{"role": "system", "content": system}] + messages,
-        "temperature": 0,
-        "max_tokens": 4000,
-        "response_format": {"type": "json_object"},
-        **_extra(model),
-    }
-    return await _http().post(URL, json=body, headers={"Authorization": f"Bearer {key}"}, timeout=timeout_s)
+def _retry_after(r):
+    try:
+        return float(r.headers.get("retry-after") or "")
+    except ValueError:
+        pass
+    m = re.search(r"try again in (?:(\d+)m)?([\d.]+)s", r.text)
+    if m:
+        return int(m.group(1) or 0) * 60 + float(m.group(2))
+    return None
 
 
 async def complete(system, messages, deadline):
-    """Return (text, model). Raises LLMError when nothing answered before the deadline."""
-    global _key_index
-    ks = keys()
-    if not ks:
-        raise LLMError("no GROQ_API_KEY set")
+    """Return (text, "provider/model"). Raises LLMError when nothing answered in time."""
+    cands = candidates()
+    if not cands:
+        raise LLMError("no LLM API key set")
     last = "no attempt"
     while True:
-        min_wait = None
-        for model in models():
-            tried_keys = 0
-            while tried_keys < len(ks):
-                remaining = deadline - time.monotonic()
-                if remaining < 0.5:
-                    raise LLMError(f"out of time ({last})")
-                key = ks[_key_index % len(ks)]
-                t0 = time.monotonic()
-                try:
-                    r = await _call(model, key, system, messages, min(4.0, remaining))
-                except (httpx.TimeoutException, httpx.TransportError) as e:
-                    USAGE["errors"] += 1
-                    last = f"{model}: {type(e).__name__}"
-                    log.warning("llm %s transport error after %.2fs: %s", model, time.monotonic() - t0,
-                                type(e).__name__)
-                    break  # a slow model: try the next one
-                dt = time.monotonic() - t0
-                if r.status_code == 200:
-                    data = r.json()
-                    usage = data.get("usage") or {}
-                    USAGE["calls"] += 1
-                    USAGE["prompt_tokens"] += usage.get("prompt_tokens", 0)
-                    USAGE["completion_tokens"] += usage.get("completion_tokens", 0)
-                    log.info("llm ok model=%s latency=%.2fs prompt_tokens=%s completion_tokens=%s totals=%s",
-                             model, dt, usage.get("prompt_tokens"), usage.get("completion_tokens"), USAGE)
-                    text = data["choices"][0]["message"].get("content") or ""
-                    return text, model
+        now = time.monotonic()
+        for c in [c for c in cands if _cooldown.get(_cd_key(c), 0) <= now]:
+            name, ki, key, model, base = c
+            remaining = deadline - time.monotonic()
+            if remaining < 0.7:
+                raise LLMError(f"out of time ({last})")
+            tag = f"{name}/{model}"
+            body = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
+                    "temperature": 0, "max_tokens": 4000, "response_format": {"type": "json_object"},
+                    **_extra(name, model)}
+            t0 = time.monotonic()
+            try:
+                r = await _http().post(f"{base}/chat/completions", json=body,
+                                       headers={"Authorization": f"Bearer {key}"}, timeout=min(4.0, remaining))
+            except (httpx.TimeoutException, httpx.TransportError) as e:
                 USAGE["errors"] += 1
-                last = f"{model}: HTTP {r.status_code}"
-                log.warning("llm %s HTTP %s after %.2fs: %s", model, r.status_code, dt, r.text[:160])
-                if r.status_code == 429 or r.status_code >= 500:
-                    try:
-                        wait = float(r.headers.get("retry-after") or "")
-                    except ValueError:
-                        wait = None
-                    if wait is not None:
-                        min_wait = wait if min_wait is None else min(min_wait, wait)
-                    if wait is not None and wait <= 1.0 and deadline - time.monotonic() > wait + 1.5:
-                        await asyncio.sleep(wait)
-                        continue
-                    _key_index += 1
-                    tried_keys += 1
-                    continue
-                break  # 4xx other than 429: this model will not work, try the next
-        # Every model refused. Wait a little and go round again while the budget
-        # still leaves time for one call (about 2 s).
-        wait = min(min_wait if min_wait is not None else 1.0, 1.5)
-        if deadline - time.monotonic() < wait + 2.0:
+                last = f"{tag}: {type(e).__name__}"
+                log.warning("llm %s key#%d transport error after %.2fs: %s", tag, ki, time.monotonic() - t0,
+                            type(e).__name__)
+                _cooldown[_cd_key(c)] = time.monotonic() + 5
+                continue
+            dt = time.monotonic() - t0
+            if r.status_code == 200:
+                data = r.json()
+                usage = data.get("usage") or {}
+                USAGE["calls"] += 1
+                USAGE["prompt_tokens"] += usage.get("prompt_tokens") or 0
+                USAGE["completion_tokens"] += usage.get("completion_tokens") or 0
+                log.info("llm ok %s key#%d latency=%.2fs prompt_tokens=%s completion_tokens=%s totals=%s",
+                         tag, ki, dt, usage.get("prompt_tokens"), usage.get("completion_tokens"), USAGE)
+                return data["choices"][0]["message"].get("content") or "", tag
+            USAGE["errors"] += 1
+            last = f"{tag}: HTTP {r.status_code}"
+            log.warning("llm %s key#%d HTTP %s after %.2fs: %s", tag, ki, r.status_code, dt, r.text[:160])
+            if r.status_code == 429 or r.status_code >= 500:
+                wait = _retry_after(r)
+                _cooldown[_cd_key(c)] = time.monotonic() + max(1.0, min(wait or 5.0, 60.0))
+            elif "json_validate_failed" in r.text:
+                pass  # the model wrote bad JSON this time; try the next candidate
+            elif r.status_code in (401, 403):
+                _cooldown[_cd_key(c)] = time.monotonic() + 3600  # bad key
+            else:
+                # Unknown model or parameter: bench this candidate for a while.
+                _cooldown[_cd_key(c)] = time.monotonic() + 300
+        # Every candidate is cooling down. Wait for the first one if the budget allows.
+        now = time.monotonic()
+        soonest = min(_cooldown.get(_cd_key(c), 0) for c in cands)
+        wait = max(0.05, soonest - now)
+        if deadline - now < wait + 2.0:
             break
-        log.info("llm all models limited, waiting %.1fs", wait)
+        log.info("llm all candidates cooling down, waiting %.1fs", wait)
         await asyncio.sleep(wait)
     raise LLMError(last)

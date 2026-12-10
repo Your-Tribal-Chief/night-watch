@@ -212,6 +212,20 @@ def text_errors(text, rule):
         if isinstance(f, str) and not (f.startswith(("event.", "f.", "undefined.")) or f in BUILTINS):
             errs.append(f"{f} is not a keyword")
 
+    # An undefined name whose window a similar defined feature has is often a miss.
+    for lf in leaves:
+        f = lf.get("fact")
+        if not (isinstance(f, str) and f.startswith("undefined.")):
+            continue
+        words = set(re.findall(r"[a-z]+", f[len("undefined."):])) - {"m", "min", "mins", "minutes", "count",
+                                                                       "number", "of", "in", "the"}
+        for n in (int(x) for x in re.findall(r"\d+", f)):
+            near = [name for name, spec in FEATURES.items() if spec["window"] == n
+                    and words & set(re.findall(r"[a-z]+", name[2:]))]
+            if near:
+                errs.append(f"{f}: the table does have {', '.join(near)} with a {n}-minute window; use it if its "
+                            f"meaning fits the text exactly, otherwise keep {f}")
+
     then = rule.get("then") or {}
     says_freeze = "freeze the account" in low
     if bool(then.get("freeze")) != says_freeze:

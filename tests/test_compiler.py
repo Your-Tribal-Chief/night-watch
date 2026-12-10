@@ -64,10 +64,20 @@ def _exact(a, b):
     return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(b, sort_keys=True, ensure_ascii=False)
 
 
-async def live(model, batch=5, cases=None):
+async def live(target, batch=5, cases=None):
+    """Compile cases in 5-rule batches (like a ruleset), pausing when rate limited.
+    target is "model" (Groq) or "provider:model"."""
+    from app.compiler import llm
     cases = cases or CASES
-    """Compile CASES in 5-rule batches (like a ruleset), pausing when rate limited."""
-    os.environ["LLM_MODELS"] = model
+    provider, _, model = target.rpartition(":")
+    provider = provider or "groq"
+    all_cands = llm.candidates
+
+    def only():
+        keys = {c[1]: c for c in all_cands() if c[0] == provider}  # one candidate per key
+        return [(c[0], c[1], c[2], model, c[4]) for c in keys.values()]
+    llm.candidates = only
+    llm._cooldown.clear()
     compiler._cache.clear()
     got = {}
     times = []
@@ -97,7 +107,7 @@ async def live(model, batch=5, cases=None):
             print("  want:", json.dumps(expected, ensure_ascii=False))
             print("  got: ", json.dumps(g, ensure_ascii=False))
     times.sort()
-    print(f"{model}: exact {exact}/{len(cases)}, semantic {sem_ok}/{len(cases)}, "
+    print(f"{target}: exact {exact}/{len(cases)}, semantic {sem_ok}/{len(cases)}, "
           f"5-rule batch latency p50 {times[len(times) // 2] if times else -1:.2f}s max "
           f"{times[-1] if times else -1:.2f}s")
     print("usage:", __import__("app.compiler.llm", fromlist=["USAGE"]).USAGE)
