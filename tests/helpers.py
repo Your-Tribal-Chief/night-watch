@@ -15,11 +15,11 @@ from app import main  # noqa: E402
 STUB = {}
 
 
-async def _stub(text, deadline):
-    return STUB.get(text)
+async def _stub(texts, deadline):
+    return {t: STUB.get(t) for t in texts}
 
 
-compiler.compile_text = _stub
+compiler.compile_many = _stub
 
 
 def leaf(fact, op, value=None):

@@ -20,7 +20,6 @@ from ..validate import DECISIONS, REASONS
 log = logging.getLogger("nightwatch")
 
 RULESET_BUDGET_S = 6.8  # whole ruleset, leaves margin inside the 8 s request limit
-ATTEMPT_TIMEOUT_S = 5.5
 CACHE_PATH = os.environ.get("RULE_CACHE_PATH", ".cache/rule_cache.json")
 
 OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
@@ -174,8 +173,12 @@ def text_errors(text, rule):
     bare = QUOTE_RE.sub(" ", t)
     bare = AGE_BAND_RE.sub(" ", bare)
     allowed = set(num_vals)
+    for v in str_vals:  # enum words such as "aged 60 or more" -> "60+"
+        allowed.update(int(x) for x in re.findall(r"\d+", v))
     for lf in leaves:
         f = lf.get("fact")
+        if isinstance(f, str) and f.startswith("undefined."):
+            allowed.update(int(x) for x in re.findall(r"\d+", f))
         if f in FEATURES:
             spec = FEATURES[f]
             if spec["window"] is not None:
@@ -246,69 +249,137 @@ def _parse(raw):
 
 
 # Compilation ------------------------------------------------------------------------
+# One LLM call compiles every uncached text of a ruleset, which saves the
+# repeated system prompt against Groq's tokens-per-minute limit.
 
-async def _compile_text(text, deadline):
-    messages = [{"role": "user", "content": f"Text: {text}\nJSON:"}]
-    best = None
+def _numbered(texts):
+    return "\n".join(f"{k + 1}. {t}" for k, t in enumerate(texts))
+
+
+def _check(text, rule):
+    """Return (normalised rule or None, problems)."""
+    errs = structure_errors(rule)
+    if errs:
+        return None, errs
+    rule = normalise({"when": rule["when"], "then": rule["then"], "stop": rule["stop"]})
+    return rule, text_errors(text, rule)
+
+
+async def _compile_batch(texts, deadline):
+    """Compile texts in one conversation. Returns {text: rule or None}."""
+    t_start = time.monotonic()
+    results = {t: None for t in texts}
+    todo = list(texts)
+    messages = [{"role": "user", "content": "Texts:\n" + _numbered(todo)}]
     attempt = 0
-    while attempt < 3:
+    while todo and attempt < 2:
         remaining = deadline - time.monotonic()
-        if remaining < 0.8:
+        if remaining < 1.0:
             break
         attempt += 1
         try:
-            raw = await asyncio.wait_for(llm.complete(SYSTEM, messages, min(ATTEMPT_TIMEOUT_S, remaining)),
-                                         remaining)
+            raw, model = await asyncio.wait_for(llm.complete(SYSTEM, messages, deadline), remaining)
         except Exception as e:
             log.warning("compile attempt %d failed: %r", attempt, e)
-            continue
+            break
         try:
-            rule = _parse(raw)
-            errs = structure_errors(rule)
+            data = _parse(raw)
+            entries = data.get("rules") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                entries = [data] if len(todo) == 1 and isinstance(data, dict) and "when" in data else []
         except Exception as e:
-            rule, errs = None, [f"invalid JSON: {e}"]
-        if not errs:
-            rule = normalise(rule)
-            soft = text_errors(text, rule)
-            if not soft:
-                return rule
-            log.info("compile soft check: %s", soft)
-            if best is None:
-                best = rule
-            errs = soft
-        messages = messages + [
-            {"role": "assistant", "content": raw},
-            {"role": "user", "content": "Problems: " + "; ".join(errs)
-                + ". Re-read the text and the conventions, then output the corrected JSON object only."},
-        ]
-    return best
+            entries, model = [], model
+            log.info("compile parse failed model=%s: %r", model, e)
+        by_index = {}
+        for k, e in enumerate(entries):
+            if isinstance(e, dict):
+                idx = e.get("i", k + 1)
+                if isinstance(idx, int) and not isinstance(idx, bool):
+                    by_index.setdefault(idx, e)
+        problems = []
+        still = []
+        for k, text in enumerate(todo):
+            entry = by_index.get(k + 1)
+            if entry is None:
+                still.append(text)
+                problems.append((text, ["no rule returned for this text"]))
+                continue
+            rule, errs = _check(text, entry)
+            if rule is not None and results[text] is None:
+                results[text] = rule  # best effort so far
+            if errs:
+                still.append(text)
+                problems.append((text, errs))
+        log.info("compile batch attempt=%d model=%s ok=%d/%d in %.2fs", attempt, model,
+                 len(todo) - len(still), len(todo), time.monotonic() - t_start)
+        for text, errs in problems:
+            log.info("compile problem: %s", "; ".join(errs))
+        if not still:
+            break
+        todo = still
+        fix = "\n".join(f"{k + 1}. {t}\n   Problems: {'; '.join(e)}" for k, (t, e) in enumerate(problems))
+        messages = [{"role": "user", "content": "Texts:\n" + _numbered(todo)},
+                    {"role": "assistant", "content": raw},
+                    {"role": "user", "content": "Your previous answer had problems. Re-read each text and the "
+                     "conventions and answer again for these texts only, numbered as below:\n" + fix}]
+        messages[0]["content"] = "Texts:\n" + _numbered(todo)
+    return results
+
+
+async def compile_many(texts, deadline):
+    """{text: rule or None}. Cached texts cost nothing; texts already being
+    compiled for another night share that call (single flight)."""
+    out = {}
+    mine = []
+    waits = {}
+    for t in dict.fromkeys(texts):
+        if t in _cache:
+            out[t] = _cache[t]
+        elif t in _inflight:
+            waits[t] = _inflight[t]
+        else:
+            mine.append(t)
+    if mine:
+        loop = asyncio.get_running_loop()
+        futs = {t: loop.create_future() for t in mine}
+        _inflight.update(futs)
+        try:
+            res = await _compile_batch(mine, deadline)
+        except Exception:
+            log.exception("compile batch crashed")
+            res = {t: None for t in mine}
+        finally:
+            for t in mine:
+                _inflight.pop(t, None)
+        changed = False
+        for t in mine:
+            out[t] = res.get(t)
+            futs[t].set_result(out[t])
+            if out[t] is not None:
+                _cache[t] = out[t]
+                changed = True
+        if changed:
+            _save_disk_cache()
+    for t, f in waits.items():
+        try:
+            out[t] = await asyncio.wait_for(asyncio.shield(f), max(0.1, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            out[t] = None
+    return out
 
 
 async def compile_text(text, deadline):
-    if text in _cache:
-        return _cache[text]
-    fut = _inflight.get(text)
-    if fut is None:
-        fut = asyncio.ensure_future(_compile_text(text, deadline))
-        _inflight[text] = fut
-        try:
-            rule = await fut
-        finally:
-            _inflight.pop(text, None)
-        if rule is not None:
-            _cache[text] = rule
-            _save_disk_cache()
-        return rule
-    return await fut
+    return (await compile_many([text], deadline))[text]
 
 
 async def compile_ruleset(rs):
-    """Compile every enabled rule in parallel. None means COMPILATION_FAILED."""
+    """Compile every enabled rule. None means COMPILATION_FAILED."""
     deadline = time.monotonic() + RULESET_BUDGET_S
     enabled = [r for r in rs["rules"] if r["enabled"]]
-    results = await asyncio.gather(*(compile_text(r["text"], deadline) for r in enabled))
+    compiled = await compile_many([r["text"] for r in enabled], deadline)
     rules = []
-    for r, c in zip(enabled, results):
+    for r in enabled:
+        c = compiled.get(r["text"])
         if c is None:
             log.error("rule %s failed to compile", r["id"])
             return None

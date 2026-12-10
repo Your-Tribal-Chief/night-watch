@@ -18,11 +18,11 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "compiled.json")
 TABLE = json.load(open(FIXTURE, encoding="utf-8"))
 
 
-async def stub_compile_text(text, deadline):
-    return TABLE.get(text)
+async def stub_compile_many(texts, deadline):
+    return {t: TABLE.get(t) for t in texts}
 
 
-compiler.compile_text = stub_compile_text
+compiler.compile_many = stub_compile_many
 compiler.load_disk_cache = lambda: None
 
 if __name__ == "__main__":
