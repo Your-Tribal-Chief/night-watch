@@ -5,3 +5,11 @@ __pycache__/
 .pytest_cache/
 .cache/
 rule_cache.json
+
+# Local working files: task prompts, assistant context and the spec copies. Kept on disk, not in the repo.
+CLAUDE.md
+CLAUDE_CODE_PROMPT*.md
+docs/spec_problem_statement.txt
+docs/spec_rule_language.txt
+Night_Watch_Problem_Statement.pdf
+Night_Watch_Rule_Language.pdf

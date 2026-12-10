@@ -99,3 +99,5 @@ Features (RL §1.6, §2)
   within 43 s. 20 at once: 20 ACK, 14 fell back to defaults.
 - Load test, one Groq key plus one Gemini key (gemini-2.5-flash): 8 at once, 8/8 rulesets compiled; 20 at once,
   20/20 compiled within the 45 s background budget. Calls split 22 Groq, 10 Gemini.
+- Load test, two Groq keys plus Gemini: 8/8 and 20/20 compiled, the last at 25 s. LLM_CONCURRENCY 4 gave
+  20/20 with the last at 27 s, so we keep 3.

@@ -12,7 +12,7 @@ Repository: https://github.com/Your-Tribal-Chief/night-watch
 
 Railway builds the `Dockerfile` from GitHub `main` as configured in `railway.json`: one replica, health check `/health`, no custom start command. The container runs as
 uid 1000, listens on `$PORT` (7860 if unset), and keeps the rule cache in `RULE_CACHE_PATH`, or in memory when that
-path is not writable. Set `GROQ_API_KEY` and `GEMINI_API_KEY`; see `.env.example`. At startup the log lists each provider with its key
+path is not writable. Set `GROQ_API_KEYS` (comma-separated, or one key in `GROQ_API_KEY`) and `GEMINI_API_KEY`; see `.env.example`. At startup the log lists each provider with its key
 count and models, never the keys.
 
 ## Endpoints
@@ -105,9 +105,13 @@ The newer Gemini flash models answered 503 (high demand) during testing, so we l
 
 The service tries qwen, then gpt-oss-120b on Groq, then gemini-2.5-flash. The system prompt is about 3,000 tokens.
 
-Load test on one Groq key and one Gemini key: 8 and then 20 nights started at once, each with a different uncached
-3-rule ruleset. Every SESSION_START answered 200 within 7 s, and all 28 rulesets finished compiling in the
-background within the 45 s budget. With Groq alone, 14 of 20 had fallen back to their default outcome.
+Load test on two Groq keys and one Gemini key: 8 and then 20 nights started at once, each with a different uncached
+3-rule ruleset. Every SESSION_START answered 200 within 7 s, and all 28 rulesets finished compiling within 25 s,
+inside the 45 s background budget. With one Groq key alone, 14 of 20 had fallen back to their default outcome.
+`LLM_CONCURRENCY` 3 and 4 gave the same result, so the service uses 3.
+
+Against the deployed service: Night 0 matched 7/7 deliveries. The burst test (90 requests) had p50 808 ms and
+p95 1707 ms. Five nights started at once with uncached rulesets gave no 422 and no fallback.
 
 ## Tech stack
 
