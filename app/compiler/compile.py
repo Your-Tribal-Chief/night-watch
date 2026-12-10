@@ -19,7 +19,7 @@ from ..validate import DECISIONS, REASONS
 
 log = logging.getLogger("nightwatch")
 
-RULESET_BUDGET_S = 6.8  # whole ruleset, leaves margin inside the 8 s request limit
+RULESET_BUDGET_S = 45.0  # compiles may finish in the background after the request answered
 CACHE_PATH = os.environ.get("RULE_CACHE_PATH", ".cache/rule_cache.json")
 
 OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
@@ -320,7 +320,7 @@ async def _compile_batch(texts, deadline):
             break
         attempt += 1
         try:
-            raw, model = await asyncio.wait_for(llm.complete(SYSTEM, messages, deadline), remaining)
+            raw, model = await asyncio.wait_for(llm.complete(SYSTEM, messages, deadline, len(todo)), remaining)
         except Exception as e:
             log.warning("compile attempt %d failed: %r", attempt, e)
             break

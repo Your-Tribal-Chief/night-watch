@@ -19,6 +19,8 @@ log = logging.getLogger("nightwatch")
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 REQUEST_BUDGET_S = 7.6
+COMPILE_WAIT_S = 6.9  # a SESSION_START / RULES_UPDATE answers by then, compiled or not
+ENGINE_WAIT_S = 7.0  # an event that needs rules still compiling waits until then
 
 
 def dumps(obj):
@@ -49,6 +51,7 @@ class Night:
         self.holds_per_hour = {}
         self.confirmed_fraud = set()
         self.ruleset = None  # {"default": ..., "rules": [...]} once compiled
+        self.pending_rules = None  # (compile task, fallback ruleset) while compiling in the background
         self.history = []  # (event, ts_seconds), processed events in seq order
         self.by_seq = {}  # seq -> processed event
         self.stored = {}  # seq -> (status, body bytes, fingerprint)
@@ -136,12 +139,26 @@ class Night:
         typ = ev["type"]
         t = parse_ts(ev["ts"])
         if typ in ("SESSION_START", "RULES_UPDATE"):
-            compiled = await entry["compile"]
             self._remember(ev, t)
+            rs = ev["config"]["rules"] if typ == "SESSION_START" else ev["rules"]
+            # After a failed compile: no rules at the start, the previous ruleset on an update.
+            fallback = {"default": rs["default"], "rules": []} if typ == "SESSION_START" else self.ruleset
+            task = entry["compile"]
+            budget = entry["arrived"] + COMPILE_WAIT_S - asyncio.get_running_loop().time()
+            try:
+                compiled = await asyncio.wait_for(asyncio.shield(task), max(0.0, budget))
+            except asyncio.TimeoutError:
+                # Still compiling (rate limits). 422 is never the expected answer and later
+                # events are graded against the real rules, so accept the ruleset now and let
+                # the events that need it wait for the compile (docs/NOTES.md #11).
+                self.ruleset = fallback
+                self.pending_rules = (task, fallback)
+                log.warning("session %s seq %s: ruleset still compiling, answering ACK", self.session_id,
+                            ev["seq"])
+                return 200, dumps(ACK)
+            self.pending_rules = None
             if compiled is None:
-                if typ == "SESSION_START":
-                    rs = ev["config"]["rules"]
-                    self.ruleset = {"default": rs["default"], "rules": []}
+                self.ruleset = fallback
                 return 422, dumps({"error": "COMPILATION_FAILED"})
             self.ruleset = compiled
             return 200, dumps(ACK)
@@ -153,7 +170,7 @@ class Night:
                                "actions": [], "balance_after": bal, "facts": {},
                                "explanation": f"APPROVE: money in, credited {ev['amount']}."})
         if typ in MONEY_OUT:
-            body = self._money_out(ev, t)
+            body = await self._money_out(ev, t, entry["arrived"])
             self._remember(ev, t)
             return 200, dumps(body)
         if typ == "ANALYST_VERDICT":
@@ -165,7 +182,21 @@ class Night:
         self.history.append((ev, t))
         self.by_seq[ev["seq"]] = ev
 
-    def _money_out(self, ev, t):
+    async def _live_ruleset(self, arrived):
+        """The live ruleset, waiting for a background compile within this request's budget."""
+        if self.pending_rules is not None:
+            task, fallback = self.pending_rules
+            budget = arrived + ENGINE_WAIT_S - asyncio.get_running_loop().time()
+            try:
+                compiled = await asyncio.wait_for(asyncio.shield(task), max(0.0, budget))
+                self.pending_rules = None
+                self.ruleset = compiled if compiled is not None else fallback
+            except asyncio.TimeoutError:
+                log.warning("session %s: rules still compiling, using the fallback for this event",
+                            self.session_id)
+        return self.ruleset or {"default": {"decision": "APPROVE", "reason": "NONE"}, "rules": []}
+
+    async def _money_out(self, ev, t, arrived):
         acct = ev["account_id"]
         amount = ev["amount"]
         led = self.ledger
@@ -176,7 +207,7 @@ class Night:
             return self._system(ev, "INSUFFICIENT_FUNDS", avail,
                                 f"available balance {avail} is less than amount {amount}")
 
-        ruleset = self.ruleset or {"default": {"decision": "APPROVE", "reason": "NONE"}, "rules": []}
+        ruleset = await self._live_ruleset(arrived)
         ctx = FactContext(ev, t, self.history, avail, self.confirmed_fraud)
         decision, reasons, matched_ids, freeze, facts, matched = run_rules(ruleset, ctx)
         by = ", ".join(matched_ids) if matched_ids else "default"

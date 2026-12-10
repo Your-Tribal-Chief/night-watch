@@ -252,3 +252,27 @@ def test_disabled_rule_and_stop_and_priority():
             assert b["matched_rules"] == ["A"] and b["decision"] == "DECLINE"
             assert b["facts"] == {"f.cashouts_10m": 0}  # read by an enabled rule, even unevaluated
     run(go())
+
+
+def test_slow_compile_answers_ack_and_rules_apply_later():
+    from app.compiler import compile as compiler
+
+    async def go():
+        r = rule("svc: slow decline", {"all": []}, "DECLINE", "MULE_ACTIVITY")
+        fast = compiler.compile_many
+
+        async def slow(texts, deadline):
+            await asyncio.sleep(8.0)
+            return await fast(texts, deadline)
+        compiler.compile_many = slow
+        try:
+            n = Night(rules=ruleset([r]))
+            async with client() as c:
+                t0 = time.monotonic()
+                s, b, _ = await post(c, n.start())
+                assert (s, b) == (200, ACK) and 6.5 < time.monotonic() - t0 < 7.5
+                s, b, _ = await post(c, n.transfer(1, 10))
+                assert b["decision"] == "DECLINE" and b["matched_rules"] == ["svc: slow de"]
+        finally:
+            compiler.compile_many = fast
+    run(go())

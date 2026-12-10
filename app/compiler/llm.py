@@ -83,6 +83,15 @@ def _extra(provider, model):
     return {}
 
 
+def _max_tokens(model, n_rules):
+    """Groq counts the requested max_tokens against the per-minute output limit, so ask
+    for what a batch needs (measured: about 110 tokens per rule, plus reasoning)."""
+    n = 400 + 300 * max(1, n_rules)
+    if "gpt-oss" in model:
+        n += 700  # reasoning tokens
+    return min(n, 4000)
+
+
 def _retry_after(r):
     try:
         return float(r.headers.get("retry-after") or "")
@@ -94,11 +103,34 @@ def _retry_after(r):
     return None
 
 
-async def complete(system, messages, deadline):
+_gate = None
+
+
+def _get_gate():
+    """At most LLM_CONCURRENCY calls in flight, so a burst of nights queues here
+    instead of hammering the provider (429s still count against daily request limits)."""
+    global _gate
+    if _gate is None:
+        _gate = asyncio.Semaphore(int(os.environ.get("LLM_CONCURRENCY", "3")))
+    return _gate
+
+
+async def complete(system, messages, deadline, n_rules=5):
     """Return (text, "provider/model"). Raises LLMError when nothing answered in time."""
-    cands = candidates()
-    if not cands:
+    if not candidates():
         raise LLMError("no LLM API key set")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LLMError("out of time")
+    await asyncio.wait_for(_get_gate().acquire(), remaining)
+    try:
+        return await _complete(system, messages, deadline, n_rules)
+    finally:
+        _get_gate().release()
+
+
+async def _complete(system, messages, deadline, n_rules):
+    cands = candidates()
     last = "no attempt"
     while True:
         now = time.monotonic()
@@ -109,7 +141,8 @@ async def complete(system, messages, deadline):
                 raise LLMError(f"out of time ({last})")
             tag = f"{name}/{model}"
             body = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
-                    "temperature": 0, "max_tokens": 4000, "response_format": {"type": "json_object"},
+                    "temperature": 0, "max_tokens": _max_tokens(model, n_rules),
+                    "response_format": {"type": "json_object"},
                     **_extra(name, model)}
             t0 = time.monotonic()
             try:
@@ -145,7 +178,8 @@ async def complete(system, messages, deadline):
             else:
                 # Unknown model or parameter: bench this candidate for a while.
                 _cooldown[_cd_key(c)] = time.monotonic() + 300
-        # Every candidate is cooling down. Wait for the first one if the budget allows.
+        # Every candidate is cooling down. Wait for the first one while the budget
+        # leaves room for a call.
         now = time.monotonic()
         soonest = min(_cooldown.get(_cd_key(c), 0) for c in cands)
         wait = max(0.05, soonest - now)

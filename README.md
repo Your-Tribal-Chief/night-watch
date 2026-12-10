@@ -10,7 +10,7 @@ Deployed base URL: `https://<set after deploy>`
 
 Railway builds the `Dockerfile` from GitHub `main` as configured in `railway.json`: one replica, health check `/health`, no custom start command. The container runs as
 uid 1000, listens on `$PORT` (7860 if unset), and keeps the rule cache in `RULE_CACHE_PATH`, or in memory when that
-path is not writable. Set `GROQ_API_KEY`; `GROQ_API_KEYS` and `LLM_MODELS` are optional.
+path is not writable. Set `GROQ_API_KEY`. `CEREBRAS_API_KEY` and `GEMINI_API_KEY` add fallback providers; see `.env.example`.
 
 ## Endpoints
 
@@ -67,9 +67,7 @@ sum, max, last, minutes since) once. The prompt is generated from the same table
 call to save tokens. Deterministic checks then verify each rule: the grammar and enums, that every quoted string and
 every number in the text appears in the rule, that the outcome words match, and that every fact name is a real
 keyword. A rule that fails a check is sent back once with the problems listed. Results are cached by exact text in
-memory and on disk, and concurrent nights share one in-flight call per text. On a 429 or 5xx the client moves to the
-next key, then the next model. If nothing usable comes back within the budget, the event gets 422
-COMPILATION_FAILED. Only rule texts go to the LLM. Event data such as memos and names never leave the service.
+memory and on disk, and concurrent nights share one in-flight call per text. The client tries providers in order (Groq, then Cerebras, then Gemini, each only if its key is set) and every key and model within them. A candidate that answers 429 goes on a short cooldown and the next one is tried at once. The request asks only for the output tokens a batch needs, because Groq counts the requested maximum against its per-minute limit. If nothing usable comes back within the budget, the event gets 422 COMPILATION_FAILED. Only rule texts go to the LLM. Event data such as memos and names never leave the service.
 
 ## Assumptions
 

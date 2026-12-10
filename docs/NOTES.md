@@ -74,6 +74,11 @@ Features (RL §1.6, §2)
    output, because 422 is never the expected answer.
 9. Verdict whose ref_seq was given up, invalid or not yet processed: no effect, no payee mark.
 10. Credits from INTERNAL transfers are ledger effects, not history events of the receiver.
+11. A ruleset still compiling when its request must answer (rate limits) gets ACK, and compiling continues in the
+    background for up to 45 s. 422 is never the expected answer and the grader judges later events against the
+    real rules (RL §1.8). An event that needs the rules waits for them inside its own 8 s; if they are still not
+    ready it uses the fallback (default-only after SESSION_START, the previous ruleset after RULES_UPDATE). 422
+    remains for a compile that returns nothing usable.
 
 ## Test checklist
 - Night 0 replay, 100%, local and deployed.
@@ -86,5 +91,9 @@ Features (RL §1.6, §2)
 
 ## Rule compiler notes
 - Groq free tier: 8000 tokens/min and 1000 requests/day per model. One ruleset compile costs about 3300 tokens.
+- Groq counts the requested max_tokens against the per-minute output limit; we ask for 400 + 300 per rule.
 - Mitigations: one batched call per ruleset, exact-text cache (memory + disk), single flight across nights,
-  fall through to the next model on 429.
+  at most 3 LLM calls in flight, per-candidate cooldowns from retry-after, providers Groq then Cerebras then
+  Gemini when their keys are set.
+- Load test, one Groq key: 8 nights with different rulesets at once: 8 ACK, 7 compiled in the background
+  within 43 s. 20 at once: 20 ACK, most fell back to defaults. More provider keys raise this.
