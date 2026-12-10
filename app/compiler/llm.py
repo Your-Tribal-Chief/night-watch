@@ -14,7 +14,7 @@ import httpx
 log = logging.getLogger("nightwatch")
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODELS = "openai/gpt-oss-120b,qwen/qwen3.8-27b"
+DEFAULT_MODELS = "qwen/qwen3.8-27b,openai/gpt-oss-120b,openai/gpt-oss-20b"
 
 _client = None
 _key_index = 0

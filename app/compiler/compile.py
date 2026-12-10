@@ -226,7 +226,26 @@ def text_errors(text, rule):
     return errs
 
 
+_BUILTIN_BY_SUFFIX = {b.split(".", 1)[1]: b for b in BUILTINS}
+
+
+def _repair_names(c):
+    """f.<x> where <x> is a built-in fact's own name (f.is_new) is that built-in.
+    Anything else stays as written and is flagged by text_errors."""
+    if isinstance(c, dict):
+        for k in ("all", "any"):
+            if isinstance(c.get(k), list):
+                for x in c[k]:
+                    _repair_names(x)
+        if "not" in c:
+            _repair_names(c["not"])
+        f = c.get("fact")
+        if isinstance(f, str) and f.startswith("f.") and f not in FEATURES and f[2:] in _BUILTIN_BY_SUFFIX:
+            c["fact"] = _BUILTIN_BY_SUFFIX[f[2:]]
+
+
 def normalise(rule):
+    _repair_names(rule["when"])
     then = rule["then"]
     decision = then["decision"]
     return {

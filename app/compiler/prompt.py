@@ -56,6 +56,7 @@ Features ("outgoing payments" = transfers, MFS cash-outs, card payments or bill 
 CONVENTIONS
 - Map each whole phrase to ONE keyword. "a transfer to a payee they have never paid before" is only counterparty.is_new eq true; the list of four outgoing kinds belongs to the feature. Add event.type only when the event type is a separate condition.
 - A window or concept missing from the table (e.g. failed logins in 15 minutes; a risk score) becomes fact "undefined.<name>" (e.g. undefined.failed_logins_15m). NEVER use a nearby window or similar keyword.
+- Copy keyword names exactly from the lists above; never invent an f.* name.
 - Pick the feature whose count/sum/distinct/max/last/since kind, key, window and "this event counts" status all fit.
 - "X or more"/"at least X" gte; "X or less"/"no more than X" lte; "more than X" gt; "less than X" lt; "is not equal to"/"is something other than" neq.
 - "it is not the case that ..." = {{"not": ...}} over exactly that group. "is missing or null" = is_missing, value null.
