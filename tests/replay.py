@@ -8,9 +8,13 @@ order with a 50 ms stagger. The session_id is rewritten so reruns don't collide.
 import asyncio
 import json
 import sys
+import os
 import uuid
 
 import httpx
+
+# A private Hugging Face Space needs a token; the public one does not.
+AUTH = {"Authorization": "Bearer " + os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
 
 GRADED = ("decision", "reason_codes", "matched_rules", "actions", "balance_after")
 
@@ -54,7 +58,7 @@ async def replay(base, path):
             d["event"]["session_id"] = sid
     fails = 0
     checks = 0
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, headers=AUTH) as client:
         i = 0
         while i < len(deliveries):
             d = deliveries[i]

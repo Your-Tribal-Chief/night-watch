@@ -45,15 +45,23 @@ def load_disk_cache():
         log.exception("rule cache unreadable")
 
 
+_disk_ok = True
+
+
 def _save_disk_cache():
+    """Best effort: if the path is not writable the cache stays in memory only."""
+    global _disk_ok
+    if not _disk_ok:
+        return
     try:
         os.makedirs(os.path.dirname(CACHE_PATH) or ".", exist_ok=True)
         tmp = CACHE_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_cache, f, ensure_ascii=False)
         os.replace(tmp, CACHE_PATH)
-    except Exception:
-        log.exception("rule cache write failed")
+    except Exception as e:
+        _disk_ok = False
+        log.warning("rule cache write failed, keeping it in memory only: %r", e)
 
 
 # Structure checks ---------------------------------------------------------------

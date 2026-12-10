@@ -4,11 +4,15 @@ Usage: python tests/burst.py BASE_URL
 """
 import asyncio
 import json
+import os
 import sys
 import time
 import uuid
 
 import httpx
+
+# A private Hugging Face Space needs a token; the public one does not.
+AUTH = {"Authorization": "Bearer " + os.environ["HF_TOKEN"]} if os.environ.get("HF_TOKEN") else {}
 
 CUST = {"id": "C-1", "segment": "SALARIED", "age_band": "26-35", "account_age_days": 1000,
         "last_active_days": 1, "avg_monthly_out": 30000, "home_geo": "Rajshahi"}
@@ -46,7 +50,7 @@ async def night(c, base, lat):
 async def main():
     base = sys.argv[1].rstrip("/")
     lat = []
-    async with httpx.AsyncClient(timeout=10) as c:
+    async with httpx.AsyncClient(timeout=10, headers=AUTH) as c:
         await asyncio.gather(*(night(c, base, lat) for _ in range(3)))
     lat.sort()
     print(f"{len(lat)} requests, p50 {lat[len(lat) // 2] * 1000:.0f} ms, p95 {lat[int(len(lat) * .95)] * 1000:.0f} ms, "

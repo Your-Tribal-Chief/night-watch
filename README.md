@@ -1,3 +1,10 @@
+---
+title: Night Watch
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Night Watch
 
 A real-time rule engine for BYTE CITY Mission 01 (RUET CSE Fest 2K27). The grader streams the events of simulated
