@@ -288,6 +288,7 @@ async def _compile_batch(texts, deadline):
     """Compile texts in one conversation. Returns {text: rule or None}."""
     t_start = time.monotonic()
     results = {t: None for t in texts}
+    best_errs = {}
     todo = list(texts)
     messages = [{"role": "user", "content": "Texts:\n" + _numbered(todo)}]
     attempt = 0
@@ -324,8 +325,9 @@ async def _compile_batch(texts, deadline):
                 problems.append((text, ["no rule returned for this text"]))
                 continue
             rule, errs = _check(text, entry)
-            if rule is not None and results[text] is None:
-                results[text] = rule  # best effort so far
+            if rule is not None and len(errs) < best_errs.get(text, 10 ** 6):
+                results[text] = rule  # best effort so far: fewest problems
+                best_errs[text] = len(errs)
             if errs:
                 still.append(text)
                 problems.append((text, errs))

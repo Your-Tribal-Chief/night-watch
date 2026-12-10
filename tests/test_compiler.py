@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app.compiler import compile as compiler  # noqa: E402
-from compiler_cases import CASES  # noqa: E402
+from compiler_cases import CASES, CASES2  # noqa: E402
+ALL = CASES + CASES2
 
 
 def canon(c):
@@ -54,7 +55,7 @@ def _undef(c):
 
 
 def test_post_checks_accept_expected():
-    for text, expected in CASES:
+    for text, expected in ALL:
         assert compiler.structure_errors(expected) == [], text
         assert compiler.text_errors(text, compiler.normalise(expected)) == [], text
 
@@ -63,13 +64,14 @@ def _exact(a, b):
     return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(b, sort_keys=True, ensure_ascii=False)
 
 
-async def live(model, batch=5):
+async def live(model, batch=5, cases=None):
+    cases = cases or CASES
     """Compile CASES in 5-rule batches (like a ruleset), pausing when rate limited."""
     os.environ["LLM_MODELS"] = model
     compiler._cache.clear()
     got = {}
     times = []
-    texts = [t for t, _ in CASES]
+    texts = [t for t, _ in cases]
     for k in range(0, len(texts), batch):
         chunk = texts[k:k + batch]
         for _ in range(4):
@@ -84,7 +86,7 @@ async def live(model, batch=5):
                 break
             await asyncio.sleep(25)  # rate limited: wait for the minute window
     exact = sem_ok = 0
-    for text, expected in CASES:
+    for text, expected in cases:
         g = got.get(text)
         if g is not None and _exact(g, expected):
             exact += 1
@@ -95,7 +97,7 @@ async def live(model, batch=5):
             print("  want:", json.dumps(expected, ensure_ascii=False))
             print("  got: ", json.dumps(g, ensure_ascii=False))
     times.sort()
-    print(f"{model}: exact {exact}/{len(CASES)}, semantic {sem_ok}/{len(CASES)}, "
+    print(f"{model}: exact {exact}/{len(cases)}, semantic {sem_ok}/{len(cases)}, "
           f"5-rule batch latency p50 {times[len(times) // 2] if times else -1:.2f}s max "
           f"{times[-1] if times else -1:.2f}s")
     print("usage:", __import__("app.compiler.llm", fromlist=["USAGE"]).USAGE)
@@ -107,5 +109,7 @@ if __name__ == "__main__":
     load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
     logging.basicConfig(level=logging.WARNING)
     compiler._save_disk_cache = lambda: None  # don't write the cache during the eval
-    for m in sys.argv[1:] or ["openai/gpt-oss-120b"]:
-        asyncio.run(live(m))
+    args = sys.argv[1:]
+    which = CASES2 if "--hard" in args else ALL if "--all" in args else CASES
+    for m in [a for a in args if not a.startswith("--")] or ["qwen/qwen3.8-27b"]:
+        asyncio.run(live(m, cases=which))

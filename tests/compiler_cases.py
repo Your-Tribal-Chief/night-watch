@@ -134,3 +134,61 @@ CASES = [
      R({"all": [L("f.card_max_30m", "gte", 5000), L("event.entry_mode", "eq", "ONLINE")]},
        "DECLINE", "CARD_TESTING")),
 ]
+
+CASES2 = [
+    ("Hold it for the analysts as mule activity and keep checking the rest. This applies when the number of "
+     "different accounts that sent transfers to this payee account in the 30 minutes before this event, this "
+     "transfer included, is 2 or more.",
+     R(L("f.cp_senders_30m", "gte", 2), "HOLD", "MULE_ACTIVITY")),
+
+    ("If this account made 4 or more outgoing payments (transfers, MFS cash-outs, card payments or bill "
+     "payments) in the 60 minutes before this one, decline it as an account takeover and keep checking the rest.",
+     R(L("f.out_cnt_60m", "gte", 4), "DECLINE", "ACCOUNT_TAKEOVER")),
+
+    ("If the customer failed to log in at least 1 time in the 25 minutes before this event and the customer "
+     "logged in from 2 or more different devices in the 60 minutes before this event, hold it for the analysts "
+     "as an account takeover and keep checking the rest.",
+     R({"all": [L("f.failed_25m", "gte", 1), L("f.devices_60m", "gte", 2)]}, "HOLD", "ACCOUNT_TAKEOVER")),
+
+    ("Decline it as card testing and don't check any further rules when three things come together: the same "
+     "card made 2 or more card payments in the 15 minutes before this one, the same card made 5 or more card "
+     "payments in the 10 minutes before this one, and the largest card payment of the same card in the 120 "
+     "minutes before this event, this one included, is more than 20000 Taka.",
+     R({"all": [L("f.card_txn_15m", "gte", 2), L("f.card_count_10m", "gte", 5), L("f.card_max_120m", "gt", 20000)]},
+       "DECLINE", "CARD_TESTING", stop=True)),
+
+    ("If the customer made 2 or more MFS cash-outs in the 60 minutes before this one and the largest MFS "
+     "cash-out of this account in the 45 minutes before this one is 25000 Taka or more, decline it as mule "
+     "activity, freeze the account and don't check any further rules.",
+     R({"all": [L("f.cash_count_60m", "gte", 2), L("f.cash_max_45m", "gte", 25000)]}, "DECLINE", "MULE_ACTIVITY",
+       freeze=True, stop=True)),
+
+    ('Approve it with no fraud reason and keep checking the rest if the memo of the account\'s latest earlier '
+     'transfer or MFS cash-out is one of these: "rent", "Rent", and the new device from the customer\'s latest '
+     'device change is "D-77".',
+     R({"all": [L("f.last_out_memo", "in", ["rent", "Rent"]), L("f.new_device", "eq", "D-77")]}, "APPROVE", "NONE")),
+
+    ("If the sum of the amounts of this customer's transfers and logins in the 60 minutes before this one is "
+     "100000 Taka or more, or this device made 2 or more transfers or MFS cash-outs of at least 10000 Taka in "
+     "the 60 minutes before this one, hold it for the analysts as an account takeover, and keep checking the rest.",
+     R({"any": [L("f.cust_amt_60m", "gte", 100000), L("f.dev_big_60m", "gte", 2)]}, "HOLD", "ACCOUNT_TAKEOVER")),
+
+    ("Decline it as a social engineering scam and keep checking the rest if the total amount this account sent "
+     "by transfer to payees it had never paid before in the 90 minutes before this one is more than 150000 Taka, "
+     "and the account's largest transfer in the 60 minutes before this one is at least 50000 Taka.",
+     R({"all": [L("f.out_new_sum_90m", "gt", 150000), L("f.tr_max_60m", "gte", 50000)]}, "DECLINE",
+       "SOCIAL_ENGINEERING_SCAM")),
+
+    ("If the account paid 3 or more bills in the 20 minutes before this one, and the total amount of outgoing "
+     "payments (transfers, MFS cash-outs, card payments or bill payments) from this account in the 45 minutes "
+     "before this one is 30000 Taka or more, decline it as an account takeover and keep checking the rest.",
+     R({"all": [L("f.bills_20m", "gte", 3), L("undefined.out_sum_45m", "gte", 30000)]}, "DECLINE",
+       "ACCOUNT_TAKEOVER")),
+
+    ("If the minutes since this account's latest outgoing payment (a transfer, MFS cash-out, card payment or bill "
+     "payment) is less than 2, and the customer's latest failed login was 5 minutes ago or less, and the event "
+     "type is something other than \"BILL_PAY\", hold it for the analysts as an account takeover and keep "
+     "checking the rest.",
+     R({"all": [L("f.mins_since_out", "lt", 2), L("f.mins_since_fail", "lte", 5), L("event.type", "neq", "BILL_PAY")]},
+       "HOLD", "ACCOUNT_TAKEOVER")),
+]
