@@ -71,47 +71,57 @@ async def complete(system, messages, deadline):
     if not ks:
         raise LLMError("no GROQ_API_KEY set")
     last = "no attempt"
-    for model in models():
-        tried_keys = 0
-        while tried_keys < len(ks):
-            remaining = deadline - time.monotonic()
-            if remaining < 0.5:
-                raise LLMError(f"out of time ({last})")
-            key = ks[_key_index % len(ks)]
-            t0 = time.monotonic()
-            try:
-                r = await _call(model, key, system, messages, min(5.0, remaining))
-            except (httpx.TimeoutException, httpx.TransportError) as e:
-                USAGE["errors"] += 1
-                last = f"{model}: {type(e).__name__}"
-                log.warning("llm %s transport error after %.2fs: %s", model, time.monotonic() - t0,
-                            type(e).__name__)
-                break  # a slow model: try the next one
-            dt = time.monotonic() - t0
-            if r.status_code == 200:
-                data = r.json()
-                usage = data.get("usage") or {}
-                USAGE["calls"] += 1
-                USAGE["prompt_tokens"] += usage.get("prompt_tokens", 0)
-                USAGE["completion_tokens"] += usage.get("completion_tokens", 0)
-                log.info("llm ok model=%s latency=%.2fs prompt_tokens=%s completion_tokens=%s totals=%s",
-                         model, dt, usage.get("prompt_tokens"), usage.get("completion_tokens"), USAGE)
-                text = data["choices"][0]["message"].get("content") or ""
-                return text, model
-            USAGE["errors"] += 1
-            last = f"{model}: HTTP {r.status_code}"
-            log.warning("llm %s HTTP %s after %.2fs: %s", model, r.status_code, dt, r.text[:200])
-            if r.status_code == 429 or r.status_code >= 500:
-                retry_after = r.headers.get("retry-after")
+    while True:
+        min_wait = None
+        for model in models():
+            tried_keys = 0
+            while tried_keys < len(ks):
+                remaining = deadline - time.monotonic()
+                if remaining < 0.5:
+                    raise LLMError(f"out of time ({last})")
+                key = ks[_key_index % len(ks)]
+                t0 = time.monotonic()
                 try:
-                    wait = float(retry_after) if retry_after else None
-                except ValueError:
-                    wait = None
-                if wait is not None and wait <= 1.0 and deadline - time.monotonic() > wait + 1.5:
-                    await asyncio.sleep(wait)
+                    r = await _call(model, key, system, messages, min(4.0, remaining))
+                except (httpx.TimeoutException, httpx.TransportError) as e:
+                    USAGE["errors"] += 1
+                    last = f"{model}: {type(e).__name__}"
+                    log.warning("llm %s transport error after %.2fs: %s", model, time.monotonic() - t0,
+                                type(e).__name__)
+                    break  # a slow model: try the next one
+                dt = time.monotonic() - t0
+                if r.status_code == 200:
+                    data = r.json()
+                    usage = data.get("usage") or {}
+                    USAGE["calls"] += 1
+                    USAGE["prompt_tokens"] += usage.get("prompt_tokens", 0)
+                    USAGE["completion_tokens"] += usage.get("completion_tokens", 0)
+                    log.info("llm ok model=%s latency=%.2fs prompt_tokens=%s completion_tokens=%s totals=%s",
+                             model, dt, usage.get("prompt_tokens"), usage.get("completion_tokens"), USAGE)
+                    text = data["choices"][0]["message"].get("content") or ""
+                    return text, model
+                USAGE["errors"] += 1
+                last = f"{model}: HTTP {r.status_code}"
+                log.warning("llm %s HTTP %s after %.2fs: %s", model, r.status_code, dt, r.text[:160])
+                if r.status_code == 429 or r.status_code >= 500:
+                    try:
+                        wait = float(r.headers.get("retry-after") or "")
+                    except ValueError:
+                        wait = None
+                    if wait is not None:
+                        min_wait = wait if min_wait is None else min(min_wait, wait)
+                    if wait is not None and wait <= 1.0 and deadline - time.monotonic() > wait + 1.5:
+                        await asyncio.sleep(wait)
+                        continue
+                    _key_index += 1
+                    tried_keys += 1
                     continue
-                _key_index += 1
-                tried_keys += 1
-                continue
-            break  # 4xx other than 429: this model will not work, try the next
+                break  # 4xx other than 429: this model will not work, try the next
+        # Every model refused. Wait a little and go round again while the budget
+        # still leaves time for one call (about 2 s).
+        wait = min(min_wait if min_wait is not None else 1.0, 1.5)
+        if deadline - time.monotonic() < wait + 2.0:
+            break
+        log.info("llm all models limited, waiting %.1fs", wait)
+        await asyncio.sleep(wait)
     raise LLMError(last)
