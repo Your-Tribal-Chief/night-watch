@@ -8,7 +8,7 @@ Deployed base URL: `https://<set after deploy>`
 
 ## Deploy
 
-Railway builds the `Dockerfile` from GitHub `main`: one replica, health check `/health`. The container runs as
+Railway builds the `Dockerfile` from GitHub `main` as configured in `railway.json`: one replica, health check `/health`, no custom start command. The container runs as
 uid 1000, listens on `$PORT` (7860 if unset), and keeps the rule cache in `RULE_CACHE_PATH`, or in memory when that
 path is not writable. Set `GROQ_API_KEY`; `GROQ_API_KEYS` and `LLM_MODELS` are optional.
 
